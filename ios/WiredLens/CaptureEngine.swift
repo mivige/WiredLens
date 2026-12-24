@@ -26,8 +26,8 @@ final class CaptureEngine: NSObject {
     var onProblem: (String?) -> Void = { _ in }
 
     private let server: PhoneServer
-    private let sessionQueue = DispatchQueue(label: "opencamera.session")
-    private let mediaQueue = DispatchQueue(label: "opencamera.media", qos: .userInteractive)
+    private let sessionQueue = DispatchQueue(label: "wiredlens.session")
+    private let mediaQueue = DispatchQueue(label: "wiredlens.media", qos: .userInteractive)
     private let videoOutput = AVCaptureVideoDataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
     private var videoInput: AVCaptureDeviceInput? // sessionQueue

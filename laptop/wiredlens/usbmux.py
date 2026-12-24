@@ -23,8 +23,8 @@ def _recv(s: socket.socket, n: int) -> bytes:
 
 
 def _request(s: socket.socket, message: str, **extra) -> dict:
-    body = plistlib.dumps({"MessageType": message, "ClientVersionString": "OpenCamera",
-                           "ProgName": "OpenCamera", **extra})
+    body = plistlib.dumps({"MessageType": message, "ClientVersionString": "WiredLens",
+                           "ProgName": "WiredLens", **extra})
     s.sendall(struct.pack("<IIII", 16 + len(body), 1, 8, 1) + body)
     length = struct.unpack("<IIII", _recv(s, 16))[0]
     if not 16 <= length <= 4 << 20:

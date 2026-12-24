@@ -6,11 +6,11 @@ import time
 import pytest
 from fake_phone import CLOCK_SKEW_US, FakePhone, make_clip
 
-from opencamera import usbmux, virtualcam
-from opencamera.decoder import PreviewDecoder
-from opencamera.link import CONNECTED, PhoneLink, now_us
-from opencamera.mic import LaptopMic, list_mics
-from opencamera.recorder import Recorder
+from wiredlens import usbmux, virtualcam
+from wiredlens.decoder import PreviewDecoder
+from wiredlens.link import CONNECTED, PhoneLink, now_us
+from wiredlens.mic import LaptopMic, list_mics
+from wiredlens.recorder import Recorder
 
 
 def run(*args):

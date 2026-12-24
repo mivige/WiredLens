@@ -8,8 +8,8 @@ from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from opencamera.link import PhoneLink
-from opencamera.ui import MainWindow, canvas_to_picture
+from wiredlens.link import PhoneLink
+from wiredlens.ui import MainWindow, canvas_to_picture
 
 
 @pytest.fixture(scope="module")
@@ -19,10 +19,10 @@ def app():
     return app
 
 
-def wait(app, condition, seconds=15):
+def wait(app, condition, seconds=15, detail=lambda: ""):
     end = time.monotonic() + seconds
     while not condition():
-        assert time.monotonic() < end, "Timed out"
+        assert time.monotonic() < end, f"Timed out. {detail()}"
         app.processEvents()
         time.sleep(0.005)
 
@@ -40,7 +40,7 @@ def choose(box, data):
 
 
 def screenshot(app, window, name):
-    if folder := os.environ.get("OPENCAMERA_SCREENSHOTS"):
+    if folder := os.environ.get("WIREDLENS_SCREENSHOTS"):
         # Grab the screen area: grabbing the window itself misses GPU-drawn video.
         window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         window.show()
@@ -78,7 +78,7 @@ def test_record_switch_and_unplug(app, tmp_path):
         assert phone.recording == [True]
         screenshot(app, window, "recording")
         window.record.click()
-        wait(app, lambda: window.last_file is not None)
+        wait(app, lambda: window.last_file is not None, detail=lambda: f"{window.record.text()}: {window.message.text()}")
         assert window.last_file.stat().st_size > 100_000
         assert window.record.isEnabled()
         assert phone.recording == [True, False]
@@ -121,7 +121,7 @@ def test_focus(app, tmp_path):
 
         # Click the native video window like a real mouse would, while recording.
         window.record.click()
-        pause(app, 0.5)
+        wait(app, lambda: window.recorder.seconds > 0, 0.5)  # starts at once, on a requested keyframe
         native = [w for w in app.allWindows() if "Video" in w.metaObject().className() and w.isVisible()]
         assert native, [w.metaObject().className() for w in app.allWindows()]
         QTest.mouseClick(native[0], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
@@ -135,7 +135,7 @@ def test_focus(app, tmp_path):
         window.lens.setValue(300)
         wait(app, lambda: phone.focus[-1].get("position") == 0.3)
         window.record.click()
-        wait(app, lambda: window.last_file is not None)
+        wait(app, lambda: window.last_file is not None, detail=lambda: f"{window.record.text()}: {window.message.text()}")
 
         choose(window.quality, "1280x720x30")  # same camera: the focus is kept
         count = len(phone.focus)

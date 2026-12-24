@@ -17,14 +17,14 @@ jobs:
       - name: Build without signing (Sideloadly signs it with your Apple ID)
         working-directory: ios
         run: |
-          xcodebuild -project OpenCamera.xcodeproj -scheme OpenCamera -configuration Release \
+          xcodebuild -project WiredLens.xcodeproj -scheme WiredLens -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build
           mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/OpenCamera.app Payload/
-          zip -qry OpenCamera.ipa Payload
+          cp -R build/Build/Products/Release-iphoneos/WiredLens.app Payload/
+          zip -qry WiredLens.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenCamera-ipa
-          path: ios/OpenCamera.ipa
+          name: WiredLens-ipa
+          path: ios/WiredLens.ipa
           if-no-files-found: error

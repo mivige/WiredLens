@@ -20,7 +20,7 @@ from .virtualcam import BLACK, VirtualCamera
 STATUS = {
     links.NO_SERVICE: ("Apple USB service not running", "Install or start “Apple Devices” or iTunes on this laptop."),
     links.NO_DEVICE: ("Connect your iPhone", "Plug it in with a USB-C cable, unlock it and tap Trust."),
-    links.NO_APP: ("Open OpenCamera on your iPhone", "Keep the app open and the iPhone unlocked."),
+    links.NO_APP: ("Open WiredLens on your iPhone", "Keep the app open and the iPhone unlocked."),
     links.CONNECTED: ("Starting camera…", ""),
 }
 IPHONE_MIC = "iPhone microphone"
@@ -86,8 +86,8 @@ class MainWindow(QMainWindow):
     def __init__(self, link: links.PhoneLink, output: Path | None = None, settings: QSettings | None = None):
         super().__init__()
         self.link = link
-        self.output = output or Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)) / "OpenCamera"
-        self.settings = settings or QSettings("OpenCamera", "OpenCamera")
+        self.output = output or Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)) / "WiredLens"
+        self.settings = settings or QSettings("WiredLens", "WiredLens")
         self.cameras: list[dict] = []
         self.decoder = self.recorder = self.webcam = self.mic = None
         self.level = 0.0
@@ -120,7 +120,7 @@ class MainWindow(QMainWindow):
     # ---- layout
 
     def _build(self):
-        self.setWindowTitle("OpenCamera")
+        self.setWindowTitle("WiredLens")
         self.setStyleSheet(STYLE)
         self.setMinimumSize(900, 700)
         self.resize(1280, 760)
@@ -493,7 +493,7 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self._show_error(str(e))
             return
-        path = self.output / f"OpenCamera {datetime.now():%Y-%m-%d %H.%M.%S}.mp4"
+        path = self.output / f"WiredLens {datetime.now():%Y-%m-%d %H.%M.%S}.mp4"
         recorder = Recorder(config, path, lambda e: self.record_failed.emit(recorder, str(e)))
         self.recorder = recorder
         self.link.send({"type": "recording", "active": True})  # the iPhone turns its screen black

@@ -9,7 +9,7 @@ from .ui import MainWindow
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="opencamera")
+    parser = argparse.ArgumentParser(prog="wiredlens")
     parser.add_argument("--connect", metavar="HOST:PORT", help="use a simulated iPhone instead of USB")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)

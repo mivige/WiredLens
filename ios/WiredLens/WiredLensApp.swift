@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 
 @main
-struct OpenCameraApp: App {
+struct WiredLensApp: App {
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var phase
 
@@ -32,7 +32,7 @@ struct ContentView: View {
                     .font(.headline)
                 Text(model.message ?? (model.connected
                     ? "Keep this app open. Choose the camera and record on your laptop."
-                    : "Connect the USB cable and open OpenCamera on your laptop."))
+                    : "Connect the USB cable and open WiredLens on your laptop."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

@@ -2,7 +2,7 @@
 
 The clip is a moving test pattern that flashes white for 100 ms each second, exactly when a
 1 kHz beep plays, so that audio/video sync can be measured.
-Run by hand:  python tests/fake_phone.py 7799   then   python -m opencamera --connect 127.0.0.1:7799"""
+Run by hand:  python tests/fake_phone.py 7799   then   python -m wiredlens --connect 127.0.0.1:7799"""
 import json
 import math
 import socket
@@ -15,8 +15,8 @@ from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from opencamera import ffmpeg, protocol
-from opencamera.link import now_us
+from wiredlens import ffmpeg, protocol
+from wiredlens.link import now_us
 
 CLOCK_SKEW_US = 123_456_789_000  # the phone's clock is unrelated to the laptop's
 BEEP = struct.pack("<4800h", *(int(12000 * math.sin(2 * math.pi * 1000 * i / 48000)) for i in range(4800)))
@@ -31,7 +31,7 @@ def make_clip(w, h, fps, codec):
                 f"log-level=error:bframes=0:keyint={fps}:min-keyint={fps}:scenecut=0:open-gop=0"]
     else:
         args = ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", str(fps), "-sc_threshold", "0"]
-    with tempfile.TemporaryDirectory(prefix="opencamera-") as d:
+    with tempfile.TemporaryDirectory(prefix="wiredlens-") as d:
         path = Path(d) / "clip.mp4"
         ffmpeg.run(["-f", "lavfi", "-i", f"testsrc2=s={w}x{h}:r={fps}:d=2", "-vf",
                     "drawbox=c=white:t=fill:enable='lt(mod(t,1),0.0999)',format=yuv420p", *args,
@@ -69,7 +69,7 @@ class FakePhone:
             threading.Thread(target=self._serve, args=(self.client,), daemon=True).start()
 
     def _serve(self, sock):
-        lock, stream = threading.Lock(), threading.Event()
+        lock, stream, keyframe = threading.Lock(), threading.Event(), threading.Event()
 
         def send(message):
             with lock:
@@ -91,6 +91,8 @@ class FakePhone:
                     m = json.loads(protocol.read(f)[1])
                     if m["type"] == "ping":
                         send(protocol.pack_json({"type": "pong", "id": m["id"], "t": now_us() + CLOCK_SKEW_US}))
+                    elif m["type"] == "keyframe":
+                        keyframe.set()
                     elif m["type"] == "focus":
                         self.focus.append(m)
                         if m["mode"] == "point" or (m["mode"] == "manual" and "position" not in m):
@@ -102,25 +104,28 @@ class FakePhone:
                         if m["type"] == "start":
                             self.requests.append(m)
                             stream = threading.Event()
-                            threading.Thread(target=self._stream, args=(send, m, stream), daemon=True).start()
+                            threading.Thread(target=self._stream, args=(send, m, stream, keyframe), daemon=True).start()
         except OSError:
             pass
         finally:
             stream.set()
 
     @staticmethod
-    def _stream(send, m, stopped):
+    def _stream(send, m, stopped, keyframe):
         w, h, fps = m["width"], m["height"], m["fps"]
         record, frames = make_clip(w, h, fps, m["codec"])
         try:
             if stopped.is_set():
                 return
             send(protocol.pack(protocol.CONFIG, struct.pack(">BHH", 2 if m["codec"] == "hevc" else 1, w, h) + record))
-            start, i, sample = now_us() + CLOCK_SKEW_US, 0, 0
+            start, i, sample, first = now_us() + CLOCK_SKEW_US, 0, 0, 0
             while not stopped.is_set():
                 t = i * 1_000_000 // fps
                 time.sleep(max(0, start + t - now_us() - CLOCK_SKEW_US) / 1e6)
-                n = i % len(frames)
+                if keyframe.is_set():  # restart the clip, which begins with a keyframe
+                    keyframe.clear()
+                    first = i
+                n = (i - first) % len(frames)
                 send(protocol.pack(protocol.VIDEO, struct.pack(">qB", start + t, n % fps == 0) + frames[n]))
                 while sample * 1_000_000 // 48000 < t:
                     at = sample % 48000 * 2

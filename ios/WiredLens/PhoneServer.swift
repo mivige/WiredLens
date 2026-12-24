@@ -19,7 +19,7 @@ final class PhoneServer {
     var onDisconnected: () -> Void = {}
     var onMessage: ([String: Any]) -> Void = { _ in }
 
-    private let queue = DispatchQueue(label: "opencamera.server")
+    private let queue = DispatchQueue(label: "wiredlens.server")
     private var listener: NWListener?
     private var connection: NWConnection?
     private let lock = NSLock()

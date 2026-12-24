@@ -36,7 +36,7 @@ class MkvWriter:
             _el(0x1A45DFA3, _uint(0x4286, 1), _uint(0x42F7, 1), _uint(0x42F2, 4), _uint(0x42F3, 8),
                 _el(0x4282, b"matroska"), _uint(0x4287, 4), _uint(0x4285, 2)),
             _id(0x18538067), UNKNOWN_SIZE,
-            _el(0x1549A966, _uint(0x2AD7B1, TICK_US * 1000), _el(0x4D80, b"OpenCamera"), _el(0x5741, b"OpenCamera")),
+            _el(0x1549A966, _uint(0x2AD7B1, TICK_US * 1000), _el(0x4D80, b"WiredLens"), _el(0x5741, b"WiredLens")),
             _el(0x1654AE6B,
                 _el(0xAE, _uint(0xD7, 1), _uint(0x73C5, 1), _uint(0x83, 1), _uint(0x9C, 0), _el(0x86, codec),
                     _el(0x63A2, video.record), _el(0xE0, _uint(0xB0, video.width), _uint(0xBA, video.height))),
