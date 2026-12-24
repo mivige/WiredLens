@@ -1,0 +1,30 @@
+name: iPhone app
+on:
+  workflow_dispatch:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+        working-directory: ios
+      - name: Build without signing (Sideloadly signs it with your Apple ID)
+        working-directory: ios
+        run: |
+          xcodebuild -project OpenCamera.xcodeproj -scheme OpenCamera -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/OpenCamera.app Payload/
+          zip -qry OpenCamera.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenCamera-ipa
+          path: ios/OpenCamera.ipa
+          if-no-files-found: error

@@ -1,0 +1,4 @@
+numpy>=2.2
+PySide6-Essentials>=6.8
+PySide6-Addons>=6.8
+sounddevice>=0.5
