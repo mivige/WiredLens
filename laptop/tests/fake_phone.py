@@ -57,6 +57,7 @@ class FakePhone:
         self.client = None
         self.requests = []
         self.recording = []
+        self.focus = []
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self):
@@ -79,7 +80,10 @@ class FakePhone:
         uhd, fhd, hd = (3840, 2160, [24, 30]), (1920, 1080, [24, 30, 60]), (1280, 720, [30, 60])
         try:
             send(protocol.pack_json({"type": "hello", "version": 1, "name": "Simulated iPhone", "cameras": [
-                {"id": "wide", "name": "Back Camera", "position": "back", "formats": formats(uhd, fhd, hd)},
+                {"id": "wide", "name": "Back Camera", "position": "back", "formats": formats(uhd, fhd, hd),
+                 "manualFocus": True, "focusPoint": True},
+                {"id": "wide@2x", "name": "Back Camera 2x", "position": "back", "formats": formats(uhd, fhd, hd),
+                 "manualFocus": True, "focusPoint": True},
                 {"id": "ultra", "name": "Back Ultra Wide Camera", "position": "back", "formats": formats(uhd, fhd, hd)},
                 {"id": "front", "name": "Front Camera", "position": "front", "formats": formats(fhd, hd)}]}))
             with sock.makefile("rb") as f:
@@ -87,6 +91,10 @@ class FakePhone:
                     m = json.loads(protocol.read(f)[1])
                     if m["type"] == "ping":
                         send(protocol.pack_json({"type": "pong", "id": m["id"], "t": now_us() + CLOCK_SKEW_US}))
+                    elif m["type"] == "focus":
+                        self.focus.append(m)
+                        if m["mode"] == "point" or (m["mode"] == "manual" and "position" not in m):
+                            send(protocol.pack_json({"type": "focus", "position": 0.7}))
                     elif m["type"] == "recording":
                         self.recording.append(m["active"])
                     elif m["type"] in ("start", "stop"):

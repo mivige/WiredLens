@@ -1,14 +1,15 @@
 import os
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSettings, QSignalBlocker, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtMultimedia import QVideoFrame, QVideoFrameFormat
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QProgressBar, QPushButton,
-                               QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QProgressBar, QPushButton,
+                               QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import link as links
 from .decoder import HEIGHT, WIDTH, PreviewDecoder
@@ -39,6 +40,9 @@ QPushButton:checked { background: #274b86; border-color: #8fb8ff; }
 #record { background: #c9342c; border-color: #c9342c; font-weight: 600; min-width: 110px; }
 #record:hover { background: #dc4239; }
 QComboBox:disabled, QPushButton:disabled, #record:disabled { background: #26242c; border-color: #34313c; color: #77727f; }
+QSlider::groove:horizontal { background: #45414f; height: 4px; border-radius: 2px; }
+QSlider::handle:horizontal { background: #f2f0f4; width: 16px; margin: -6px 0; border-radius: 8px; }
+QSlider::handle:horizontal:disabled { background: #77727f; }
 QProgressBar { background: #302d38; border: 0; border-radius: 3px; max-height: 6px; }
 QProgressBar::chunk { background: #67d391; border-radius: 3px; }
 """
@@ -51,6 +55,14 @@ def quality_label(width, height, fps):
 def bitrate(width, height, fps, codec, detail):
     mbps = {2160: 45, 1080: 16}.get(height, 8) * (1.5 if fps > 30 else 1)
     return int(mbps * (0.65 if codec == "hevc" else 1) * (1.8 if detail == "high" else 1) * 1_000_000)
+
+
+def canvas_to_picture(x, y, width, height):
+    """Maps a point on the 1920x1080 canvas (0 to 1) into the picture inside it, or None on the black bars."""
+    scale = min(WIDTH / width, HEIGHT / height)
+    px = (x - 0.5) * WIDTH / (width * scale) + 0.5
+    py = (y - 0.5) * HEIGHT / (height * scale) + 0.5
+    return (px, py) if 0 <= px <= 1 and 0 <= py <= 1 else None
 
 
 class MicCombo(QComboBox):
@@ -67,6 +79,7 @@ class MainWindow(QMainWindow):
     phone_error = Signal(str)
     config_changed = Signal(object)
     frame_ready = Signal(object)
+    focus_changed = Signal(float)
     saved = Signal(object, str)
     record_failed = Signal(object, str)
 
@@ -82,6 +95,8 @@ class MainWindow(QMainWindow):
         self._saving = self._closing = self._preview_busy = False
         self._requested = None
         self._switching = False  # asked for a new stream that has not arrived yet
+        self._focus_camera = None  # the camera that the focus controls describe
+        self._marker = None  # (x, y, until): where to draw the focus square, on the canvas
         self._build()
 
         self.state_changed.connect(self._on_state)
@@ -89,10 +104,12 @@ class MainWindow(QMainWindow):
         self.phone_error.connect(self._on_phone_error)
         self.config_changed.connect(self._on_config)
         self.frame_ready.connect(self._show_frame)
+        self.focus_changed.connect(self._on_focus)
         self.saved.connect(self._on_saved)
         self.record_failed.connect(self._on_record_failed)
         link.on_state, link.on_hello = self.state_changed.emit, self.hello.emit
         link.on_error, link.on_config = self.phone_error.emit, self.config_changed.emit
+        link.on_focus = self.focus_changed.emit
         link.on_video, link.on_audio = self._video, self._phone_audio
         self.timer = QTimer(self, interval=66, timeout=self._tick)
         self.timer.start()
@@ -105,7 +122,7 @@ class MainWindow(QMainWindow):
     def _build(self):
         self.setWindowTitle("OpenCamera")
         self.setStyleSheet(STYLE)
-        self.setMinimumSize(900, 600)
+        self.setMinimumSize(900, 700)
         self.resize(1280, 760)
 
         self.device = QLabel("No iPhone", objectName="heading", wordWrap=True)
@@ -121,6 +138,13 @@ class MainWindow(QMainWindow):
             box.activated.connect(self._apply)
         self.camera.activated.connect(self._change_camera)
         self.quality.activated.connect(self._apply)
+        self.focus = QComboBox()
+        self.focus.addItem("Automatic", "auto")
+        self.focus.addItem("Manual", "manual")
+        self.focus.activated.connect(self._change_focus)
+        self.lens = QSlider(Qt.Orientation.Horizontal, maximum=1000, accessibleName="Focus distance, near to far")
+        self.lens.setToolTip("Near ← → Far")
+        self.lens.valueChanged.connect(self._move_lens)
         self._fill_mics()
         self.mic_box.opening.connect(self._refresh_mics)
         self.mic_box.activated.connect(self._change_mic)
@@ -132,7 +156,8 @@ class MainWindow(QMainWindow):
         column.setSpacing(6)
         column.addWidget(self.device)
         for text, box in (("Camera", self.camera), ("Quality", self.quality), ("Detail", self.detail),
-                          ("Format", self.codec), ("Orientation", self.rotation), ("Microphone", self.mic_box)):
+                          ("Format", self.codec), ("Orientation", self.rotation), ("Focus", self.focus),
+                          ("Microphone", self.mic_box)):
             column.addSpacing(8)
             label = QLabel(text, objectName="section")
             label.setBuddy(box)
@@ -140,6 +165,8 @@ class MainWindow(QMainWindow):
             box.setAccessibleName(text)
             box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             column.addWidget(box)
+            if box is self.focus:
+                column.addWidget(self.lens)
         column.addWidget(self.meter)
         column.addStretch()
         self.folder = QPushButton("Open recordings folder", clicked=self._open_folder)
@@ -165,6 +192,8 @@ class MainWindow(QMainWindow):
         middle.addWidget(self.hint)
         middle.addStretch()
         self.video = QVideoWidget()
+        self.video.setCursor(Qt.CursorShape.CrossCursor)
+        QApplication.instance().installEventFilter(self)  # the video is a native window with its own events
         self.stage = QStackedWidget(objectName="stage")
         self.stage.addWidget(waiting)
         self.stage.addWidget(self.video)
@@ -204,8 +233,70 @@ class MainWindow(QMainWindow):
         for box in (self.camera, self.quality, self.detail, self.codec, self.rotation):
             box.setEnabled(self.link.state == links.CONNECTED and not recording)
         self.mic_box.setEnabled(not recording)
+        # Focus can change while recording.
+        can_focus = live and not self._switching and self._camera().get("manualFocus", False)
+        self.focus.setEnabled(can_focus)
+        self.lens.setEnabled(can_focus and self.focus.currentData() == "manual")
         self.record.setEnabled(recording or (live and not self._saving and not self._switching))
         self.record.setText("Saving…" if self._saving else "Stop" if recording else "Record")
+
+    # ---- focus
+
+    def _camera(self) -> dict:
+        index = self.camera.currentIndex()
+        return self.cameras[index] if 0 <= index < len(self.cameras) else {}
+
+    def _change_focus(self):
+        # Without a position the iPhone holds the current focus and reports it back for the slider.
+        self.link.send({"type": "focus", "mode": self.focus.currentData()})
+        self._update_controls()
+
+    def _move_lens(self, value):
+        self.link.send({"type": "focus", "mode": "manual", "position": value / 1000})
+
+    def _on_focus(self, position):
+        if self.focus.currentData() == "manual" and not self.lens.isSliderDown():
+            with QSignalBlocker(self.lens):
+                self.lens.setValue(round(position * 1000))
+
+    def _restore_focus(self):
+        """A new stream starts in automatic. Keep a manual focus if the camera is still the same."""
+        if self._focus_camera != self.camera.currentData():
+            self._focus_camera = self.camera.currentData()
+            self.focus.setCurrentIndex(0)
+        elif self.focus.currentData() == "manual":
+            self._move_lens(self.lens.value())
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.MouseButtonPress and watched.isWindowType()
+                and event.button() == Qt.MouseButton.LeftButton and self.video.isVisible()
+                and QApplication.activePopupWidget() is None and QApplication.activeModalWidget() is None):
+            p = self.video.mapFromGlobal(event.globalPosition())
+            scale = min(self.video.width() / WIDTH, self.video.height() / HEIGHT)
+            self._focus_at((p.x() - self.video.width() / 2) / (WIDTH * scale) + 0.5,
+                           (p.y() - self.video.height() / 2) / (HEIGHT * scale) + 0.5)
+        return super().eventFilter(watched, event)
+
+    def _focus_at(self, x, y):
+        config = self.link.config
+        if not config or self._switching or not self._camera().get("focusPoint"):
+            return
+        if point := canvas_to_picture(x, y, config.width, config.height):
+            self.link.send({"type": "focus", "mode": "point", "x": point[0], "y": point[1]})
+            self._marker = (int(x * WIDTH), int(y * HEIGHT), time.monotonic() + 1)
+            self.focus.setCurrentIndex(self.focus.findData("manual"))
+            self._update_controls()
+
+    def _draw_marker(self, luma):
+        if not self._marker or time.monotonic() > self._marker[2]:
+            return
+        x = min(max(self._marker[0], 60), WIDTH - 60)
+        y = min(max(self._marker[1], 60), HEIGHT - 60)
+        # White with a dark outline, to show on any picture.
+        for size, line, shade in ((60, 10, 16), (57, 4, 235)):
+            for a in (-size, size - line):
+                luma[y - size:y + size, x + a:x + a + line] = shade
+                luma[y + a:y + a + line, x - size:x + size] = shade
 
     # ---- iPhone
 
@@ -279,6 +370,7 @@ class MainWindow(QMainWindow):
         except (RuntimeError, OSError) as e:
             self._show_error(str(e))
         self.link.request_keyframe()
+        self._restore_focus()
         self._update_controls()
 
     def _close_decoder(self):
@@ -330,6 +422,8 @@ class MainWindow(QMainWindow):
             stride = frame.bytesPerLine(plane)
             target = np.frombuffer(frame.bits(plane), np.uint8)[:stride * len(rows)].reshape(len(rows), stride)
             target[:, :WIDTH] = rows
+            if plane == 0:
+                self._draw_marker(target)
         frame.unmap()
         self.video.videoSink().setVideoFrame(frame)
         self.stage.setCurrentIndex(1)
@@ -449,6 +543,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.timer.stop()
+        QApplication.instance().removeEventFilter(self)
         self.link.send({"type": "stop"})
         self.link.close()
         self._close_decoder()

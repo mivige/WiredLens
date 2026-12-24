@@ -32,6 +32,8 @@ final class CaptureEngine: NSObject {
     private let audioOutput = AVCaptureAudioDataOutput()
     private var videoInput: AVCaptureDeviceInput? // sessionQueue
     private var wantsToRun = false                // sessionQueue
+    private var rotation = 0.0                    // sessionQueue
+    private var focusRequest = 0                  // sessionQueue, so that a newer request replaces an older one
     private var settings: StreamSettings?         // mediaQueue
     private var encoder: VideoEncoder?            // mediaQueue
     private var needsKeyframe = false             // mediaQueue
@@ -65,18 +67,35 @@ final class CaptureEngine: NSObject {
     }
 
     static func cameras() -> [[String: Any]] {
-        devices().map { device in
-            let sizes = [(3840, 2160, [24, 30]), (1920, 1080, [24, 30, 60]), (1280, 720, [30, 60])]
-            let formats: [[String: Any]] = sizes.compactMap { width, height, rates in
-                let fps = rates.filter { bestFormat(device, width, height, $0) != nil }
-                return fps.isEmpty ? nil : ["width": width, "height": height, "fps": fps]
-            }
-            return ["id": device.uniqueID, "name": device.localizedName,
-                    "position": device.position == .front ? "front" : "back", "formats": formats]
+        devices().flatMap { device -> [[String: Any]] in
+            // The 2x "lens" is the full-resolution centre of the main sensor, so it is not a device of its own.
+            let has2x = device.position == .back && device.deviceType == .builtInWideAngleCamera
+                && device.formats.contains { isNative($0, zoom: 2) }
+            return (has2x ? [1, 2] : [1]).map { describe(device, zoom: $0) }
         }
     }
 
-    private static func bestFormat(_ device: AVCaptureDevice, _ width: Int, _ height: Int, _ fps: Int) -> AVCaptureDevice.Format? {
+    private static let suffix2x = "@2x"
+
+    private static func isNative(_ format: AVCaptureDevice.Format, zoom: CGFloat) -> Bool {
+        zoom == 1 || format.secondaryNativeResolutionZoomFactors.contains { abs($0 - zoom) < 0.01 }
+    }
+
+    private static func describe(_ device: AVCaptureDevice, zoom: CGFloat) -> [String: Any] {
+            let sizes = [(3840, 2160, [24, 30]), (1920, 1080, [24, 30, 60]), (1280, 720, [30, 60])]
+            let formats: [[String: Any]] = sizes.compactMap { width, height, rates in
+                let fps = rates.filter { bestFormat(device, width, height, $0, zoom: zoom) != nil }
+                return fps.isEmpty ? nil : ["width": width, "height": height, "fps": fps]
+            }
+            return ["id": device.uniqueID + (zoom == 2 ? suffix2x : ""),
+                    "name": device.localizedName + (zoom == 2 ? " 2x" : ""),
+                    "position": device.position == .front ? "front" : "back", "formats": formats,
+                    "manualFocus": device.isLockingFocusWithCustomLensPositionSupported,
+                    "focusPoint": device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus)]
+    }
+
+    private static func bestFormat(_ device: AVCaptureDevice, _ width: Int, _ height: Int, _ fps: Int,
+                                   zoom: CGFloat) -> AVCaptureDevice.Format? {
         func maxRate(_ f: AVCaptureDevice.Format) -> Double { f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0 }
         return device.formats.filter { f in
             let size = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
@@ -85,8 +104,10 @@ final class CaptureEngine: NSObject {
                 && (pixels == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || pixels == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
                 && f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate }
         }.min { a, b in
-            // Slow-motion formats trade away quality, so take the slowest one that is fast enough.
-            (maxRate(a), a.isVideoBinned ? 1 : 0, -a.videoFieldOfView) < (maxRate(b), b.isVideoBinned ? 1 : 0, -b.videoFieldOfView)
+            // Prefer real sensor detail at this zoom. Then, as slow-motion formats trade away quality,
+            // take the slowest one that is fast enough.
+            (isNative(a, zoom: zoom) ? 0 : 1, maxRate(a), a.isVideoBinned ? 1 : 0, -a.videoFieldOfView)
+                < (isNative(b, zoom: zoom) ? 0 : 1, maxRate(b), b.isVideoBinned ? 1 : 0, -b.videoFieldOfView)
         }
     }
 
@@ -124,8 +145,10 @@ final class CaptureEngine: NSObject {
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw Problem("allow camera access in the iPhone's Settings.")
         }
-        guard let device = Self.devices().first(where: { $0.uniqueID == s.camera }),
-              let format = Self.bestFormat(device, s.width, s.height, s.fps) else {
+        let zoom: CGFloat = s.camera.hasSuffix(Self.suffix2x) ? 2 : 1
+        let id = zoom == 2 ? String(s.camera.dropLast(Self.suffix2x.count)) : s.camera
+        guard let device = Self.devices().first(where: { $0.uniqueID == id }),
+              let format = Self.bestFormat(device, s.width, s.height, s.fps, zoom: zoom) else {
             throw Problem("this camera does not support that quality.")
         }
         session.beginConfiguration()
@@ -159,6 +182,10 @@ final class CaptureEngine: NSObject {
         device.activeVideoMinFrameDuration = frame
         device.activeVideoMaxFrameDuration = frame
         if format.supportedColorSpaces.contains(.sRGB) { device.activeColorSpace = .sRGB }
+        device.videoZoomFactor = min(zoom, format.videoMaxZoomFactor) // after the format, which resets it
+        focusRequest += 1
+        rotation = s.rotation
+        focusAutomatically(device)
         device.unlockForConfiguration()
 
         if let connection = videoOutput.connection(with: .video) {
@@ -166,6 +193,65 @@ final class CaptureEngine: NSObject {
             if connection.isVideoMirroringSupported {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = false
+            }
+        }
+    }
+
+    // MARK: Focus
+
+    /// `auto`, `point` (x and y from 0 to 1 in the sent picture: focus there once, then hold),
+    /// or `manual` (position from 0, near, to 1, far; without a position, hold the current focus).
+    func focus(_ message: [String: Any]) {
+        sessionQueue.async {
+            guard let device = self.videoInput?.device, (try? device.lockForConfiguration()) != nil else { return }
+            defer { device.unlockForConfiguration() }
+            self.focusRequest += 1
+            switch message["mode"] as? String {
+            case "auto":
+                self.focusAutomatically(device)
+            case "point":
+                guard device.isFocusPointOfInterestSupported, device.isFocusModeSupported(.autoFocus),
+                      let x = message["x"] as? Double, let y = message["y"] as? Double else { return }
+                device.focusPointOfInterest = self.sensorPoint(x, y)
+                device.focusMode = .autoFocus
+                self.reportFocus(device, request: self.focusRequest, attempts: 20)
+            case "manual":
+                guard device.isLockingFocusWithCustomLensPositionSupported else { return }
+                if let position = message["position"] as? Double {
+                    device.setFocusModeLocked(lensPosition: Float(min(max(position, 0), 1)))
+                } else {
+                    device.setFocusModeLocked(lensPosition: AVCaptureDevice.currentLensPosition)
+                    self.reportFocus(device, request: self.focusRequest, attempts: 1)
+                }
+            default: break
+            }
+        }
+    }
+
+    private func focusAutomatically(_ device: AVCaptureDevice) {
+        if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+        if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+    }
+
+    /// Points of interest refer to the unrotated sensor picture.
+    private func sensorPoint(_ x: Double, _ y: Double) -> CGPoint {
+        let x = min(max(x, 0), 1), y = min(max(y, 0), 1)
+        switch rotation {
+        case 90: return CGPoint(x: y, y: 1 - x)
+        case 180: return CGPoint(x: 1 - x, y: 1 - y)
+        case 270: return CGPoint(x: 1 - y, y: x)
+        default: return CGPoint(x: x, y: y)
+        }
+    }
+
+    /// Tells the laptop where the lens ended up, once it has settled.
+    private func reportFocus(_ device: AVCaptureDevice, request: Int, attempts: Int) {
+        sessionQueue.asyncAfter(deadline: .now() + 0.15) {
+            guard request == self.focusRequest else { return }
+            if device.isAdjustingFocus, attempts > 1 {
+                self.reportFocus(device, request: request, attempts: attempts - 1)
+            } else {
+                self.server.send(json: ["type": "focus", "position": Double(device.lensPosition)])
             }
         }
     }

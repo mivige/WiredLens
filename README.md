@@ -23,6 +23,9 @@ Needs Python 3.11+, FFmpeg (`winget install Gyan.FFmpeg`) and Apple's USB driver
 2. Connect the iPhone, open OpenCamera on it and keep it open.
 3. Choose camera, quality and microphone, then press **Record**. Files go to `Videos/OpenCamera`.
 
+**Focus:** automatic by default. Click the preview to focus on a point and hold it, or choose **Manual** and use the
+slider. Both also work while recording. Choose **Automatic** to go back.
+
 While recording, the iPhone screen goes black to save battery. Tap it to see the status for a few seconds.
 Don't lock the iPhone: that stops the camera.
 

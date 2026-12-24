@@ -114,6 +114,7 @@ final class AppModel: ObservableObject {
                 if let settings = StreamSettings(message) { engine.start(settings) }
             case "stop": engine.stop()
             case "keyframe": engine.requestKeyframe()
+            case "focus": engine.focus(message)
             case "recording":
                 let active = message["active"] as? Bool ?? false
                 Task { @MainActor in self?.setRecording(active) }

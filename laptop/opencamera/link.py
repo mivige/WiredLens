@@ -24,7 +24,7 @@ class PhoneLink:
         self.direct = direct  # connect here instead of over USB (simulated iPhone)
         self.state = None
         self.config: protocol.VideoConfig | None = None
-        self.on_state = self.on_hello = self.on_error = self.on_config = lambda *_: None
+        self.on_state = self.on_hello = self.on_error = self.on_config = self.on_focus = lambda *_: None
         self.on_video = self.on_audio = lambda *_: None
         self._closed = threading.Event()
         self._out: queue.SimpleQueue | None = None
@@ -148,5 +148,7 @@ class PhoneLink:
         elif m["type"] == "hello":
             self._set_state(CONNECTED)
             self.on_hello(m["name"], m["cameras"])
+        elif m["type"] == "focus":
+            self.on_focus(m["position"])
         elif m["type"] == "error":
             self.on_error(m["message"])

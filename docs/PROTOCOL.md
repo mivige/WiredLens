@@ -13,8 +13,10 @@ All integers are big-endian. Timestamps are microseconds on the iPhone host cloc
 | 3 video frame | phone to laptop | `i64 pts | u8 flags (1 = keyframe) | NAL units, 4-byte length prefix` |
 | 4 audio | phone to laptop | `i64 pts | u32 sample rate | u8 channels | s16 little-endian PCM` |
 
-JSON from phone: `hello {version,name,cameras:[{id,name,position,formats:[{width,height,fps:[]}]}]}`,
-`pong {id,t}`, `error {message}`.
+JSON from phone: `hello {version,name,cameras:[{id,name,position,formats:[{width,height,fps:[]}],manualFocus,focusPoint}]}`,
+`pong {id,t}`, `error {message}`,
+`focus {position}` (where the lens settled, 0 near to 1 far).
 
 JSON from laptop: `start {camera,width,height,fps,codec,bitrate,rotation}`, `stop`, `keyframe`, `ping {id}`,
+`focus {mode:auto}`, `focus {mode:point,x,y}` (0 to 1 in the sent picture), `focus {mode:manual,position?}`,
 `recording {active}` (the iPhone turns its screen black while active).

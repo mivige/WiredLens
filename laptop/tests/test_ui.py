@@ -4,11 +4,12 @@ import time
 
 import pytest
 from fake_phone import FakePhone, make_clip
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from opencamera.link import PhoneLink
-from opencamera.ui import MainWindow
+from opencamera.ui import MainWindow, canvas_to_picture
 
 
 @pytest.fixture(scope="module")
@@ -59,7 +60,7 @@ def test_record_switch_and_unplug(app, tmp_path):
         screenshot(app, window, "waiting")
         live = lambda: window.stage.currentIndex() == 1
         wait(app, live)
-        assert [window.camera.itemText(i) for i in range(3)] == ["Back Camera", "Back Ultra Wide Camera", "Front Camera"]
+        assert [window.camera.itemText(i) for i in range(4)] == ["Back Camera", "Back Camera 2x", "Back Ultra Wide Camera", "Front Camera"]
         assert window.quality.currentText() == "1080p · 30 FPS"
         assert window.quality.itemText(0) == "4K · 30 FPS"
 
@@ -92,6 +93,61 @@ def test_record_switch_and_unplug(app, tmp_path):
 
         window._on_state("connected")  # settings survive a restart
         assert settings.value("camera") == "front"
+    finally:
+        window.close()
+        phone.close()
+
+
+def test_canvas_to_picture():
+    assert canvas_to_picture(0.25, 0.75, 3840, 2160) == pytest.approx((0.25, 0.75))
+    assert canvas_to_picture(0.5, 0.25, 1080, 1920) == pytest.approx((0.5, 0.25))
+    assert canvas_to_picture(0.1, 0.5, 1080, 1920) is None  # black bar beside a portrait picture
+
+
+def test_focus(app, tmp_path):
+    for size in ((1920, 1080), (1280, 720)):
+        make_clip(*size, 30, "h264")
+    phone = FakePhone()
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(PhoneLink(("127.0.0.1", phone.port)), tmp_path / "videos", settings)
+    window.show()
+    ready = lambda: window.record.isEnabled() and window.stage.currentIndex() == 1
+    try:
+        wait(app, ready)
+        choose(window.camera, "wide@2x")
+        wait(app, ready)
+        assert phone.requests[-1]["camera"] == "wide@2x"
+        assert window.focus.isEnabled() and not window.lens.isEnabled()
+
+        # Click the native video window like a real mouse would, while recording.
+        window.record.click()
+        pause(app, 0.5)
+        native = [w for w in app.allWindows() if "Video" in w.metaObject().className() and w.isVisible()]
+        assert native, [w.metaObject().className() for w in app.allWindows()]
+        QTest.mouseClick(native[0], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(native[0].width() // 4, native[0].height() // 2))
+        wait(app, lambda: window.lens.value() == 700)
+        assert [m["mode"] for m in phone.focus] == ["point"]
+        assert phone.focus[0]["x"] == pytest.approx(0.25, abs=0.01) and phone.focus[0]["y"] == pytest.approx(0.5, abs=0.01)
+        assert window.focus.currentData() == "manual" and window.lens.isEnabled()
+        pause(app, 0.2)
+        screenshot(app, window, "focus")
+        window.lens.setValue(300)
+        wait(app, lambda: phone.focus[-1].get("position") == 0.3)
+        window.record.click()
+        wait(app, lambda: window.last_file is not None)
+
+        choose(window.quality, "1280x720x30")  # same camera: the focus is kept
+        count = len(phone.focus)
+        wait(app, lambda: len(phone.focus) > count)
+        assert phone.focus[-1]["position"] == 0.3
+        wait(app, ready)
+        choose(window.camera, "wide")  # another camera: back to automatic
+        wait(app, ready)
+        assert window.focus.currentData() == "auto"
+        choose(window.camera, "ultra")  # cannot focus
+        wait(app, ready)
+        assert not window.focus.isEnabled()
     finally:
         window.close()
         phone.close()
